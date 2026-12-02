@@ -6,6 +6,11 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+try:
+    from curl_cffi import requests as cf_requests
+except ImportError:
+    cf_requests = None
+
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
 
 # --- 1. Skill Level Settings (Put your Playtomic rating here) ---
@@ -35,14 +40,10 @@ SEEN_FILE = "seen_playtomic_matches.json"
 
 CANDIDATE_BASE_URLS = [
     "https://playtomic.com/api",
-    "https://app.playtomic.io/api",
-    "https://api.app.playtomic.io/api",
     "https://api.app.playtomic.io",
-    "https://playtomic.io/api",
 ]
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Origin": "https://playtomic.com",
     "Referer": "https://playtomic.com/",
@@ -80,7 +81,18 @@ def send_phone_notification(title: str, message: str, click_url: str) -> None:
 def get_json(base_url: str, path: str, params: dict) -> list | dict:
     clean_params = {k: v for k, v in params.items() if v is not None}
     url = f"{base_url}{path}?{urllib.parse.urlencode(clean_params, doseq=True)}"
-    req = urllib.request.Request(url, headers=HEADERS)
+
+    if cf_requests is not None:
+        resp = cf_requests.get(url, headers=HEADERS, impersonate="chrome", timeout=15)
+        if resp.status_code >= 400:
+            raise urllib.error.HTTPError(url, resp.status_code, resp.reason, resp.headers, None)
+        return resp.json()
+
+    fallback_headers = {
+        **HEADERS,
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+    }
+    req = urllib.request.Request(url, headers=fallback_headers)
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
