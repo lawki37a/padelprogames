@@ -5,23 +5,31 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-# Reads your secret topic safely from GitHub Secrets
 NTFY_TOPIC = os.environ["NTFY_TOPIC"]
 
-# --- Padel Filter Settings (Edit these to match what you want) ---
-LAT, LON = 52.3508, 5.2647          # Your map coordinates (currently Almere)
-RADIUS_METERS = 15000               # Search radius in meters (15 km)
+# --- 1. Skill Level Settings (Put your Playtomic rating here) ---
+YOUR_LEVEL = 4.5
+MIN_MATCH_LEVEL = 3.5
+MAX_MATCH_LEVEL = 7.5
+
+# --- 2. Location & Club Settings ---
+LAT, LON = 52.3508, 5.2647          # Centered on Almere
+RADIUS_METERS = 30000               # 30 km covers Almere, Laren, and Amsterdam-Duivendrecht
 SPORT_ID = "PADEL"
 DAYS_AHEAD = 7
 LOCAL_TZ = ZoneInfo("Europe/Amsterdam")
 
-YOUR_LEVEL = 3.0
-MIN_MATCH_LEVEL = 2.5
-MAX_MATCH_LEVEL = 4.0
+# Only alert for these clubs (case-insensitive). Set to [] to include ALL clubs in 30 km.
+ALLOWED_CLUBS = [
+    "xnrgy",              # Matches both XNRGY Almere and XNRGY Amsterdam
+    "poort padel",        # Poort Padel (Almere Poort)
+    "plaza padel laren",  # Plaza Padel Laren
+]
 
-PREFERRED_DAYS = {"Mon", "Tue", "Wed", "Thu", "Fri"}
-EVENING_START_HOUR = 17
-EVENING_END_HOUR = 22
+# --- 3. Schedule Settings (Anytime, every day) ---
+PREFERRED_DAYS = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+START_HOUR = 0
+END_HOUR = 23
 
 SEEN_FILE = "seen_playtomic_matches.json"
 BASE_URL = "https://playtomic.io/api"
@@ -70,8 +78,15 @@ def find_clubs(lat: float, lon: float, radius_meters: int, sport_id: str) -> lis
         "radius": radius_meters,
         "sport_id": sport_id,
         "playtomic_status": "ACTIVE",
-        "size": 30,
+        "size": 100,
     })
+
+
+def is_allowed_club(club_name: str) -> bool:
+    if not ALLOWED_CLUBS:
+        return True
+    name_lower = club_name.lower()
+    return any(keyword.lower() in name_lower for keyword in ALLOWED_CLUBS)
 
 
 def parse_local_start(start_str: str) -> datetime:
@@ -90,10 +105,16 @@ def count_open_spots(match: dict) -> tuple[int, int]:
 
 def check_and_notify() -> None:
     clubs = find_clubs(LAT, LON, RADIUS_METERS, SPORT_ID)
-    club_lookup = {c["tenant_id"]: c.get("tenant_name", "Unknown Club") for c in clubs if "tenant_id" in c}
+    club_lookup = {
+        c["tenant_id"]: c.get("tenant_name", "Unknown Club")
+        for c in clubs
+        if "tenant_id" in c and is_allowed_club(c.get("tenant_name", ""))
+    }
     if not club_lookup:
-        print("No clubs found.")
+        print("No matching clubs found.")
         return
+
+    print("Checking clubs:", ", ".join(club_lookup.values()))
 
     now = datetime.now(timezone.utc)
     raw_matches = get_json("/v1/matches", {
@@ -133,7 +154,7 @@ def check_and_notify() -> None:
         local_dt = parse_local_start(raw_start)
         if PREFERRED_DAYS and local_dt.strftime("%a") not in PREFERRED_DAYS:
             continue
-        if not (EVENING_START_HOUR <= local_dt.hour <= EVENING_END_HOUR):
+        if not (START_HOUR <= local_dt.hour <= END_HOUR):
             continue
 
         tenant_id = m.get("tenant_id") or (m.get("tenant") or {}).get("tenant_id")
