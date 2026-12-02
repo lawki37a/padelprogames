@@ -32,8 +32,13 @@ START_HOUR = 0
 END_HOUR = 23
 
 SEEN_FILE = "seen_playtomic_matches.json"
-BASE_URL = "https://api.app.playtomic.io"
-HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+BASE_URL = "https://api.playtomic.io"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+    "Accept": "application/json",
+    "Origin": "https://app.playtomic.io",
+    "Referer": "https://app.playtomic.io/",
+}
 
 
 def load_seen_ids() -> set[str]:
