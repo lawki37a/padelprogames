@@ -1,5 +1,6 @@
 import json
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -19,9 +20,8 @@ SPORT_ID = "PADEL"
 DAYS_AHEAD = 7
 LOCAL_TZ = ZoneInfo("Europe/Amsterdam")
 
-# Only alert for these clubs (case-insensitive). Set to [] to include ALL clubs in 30 km.
 ALLOWED_CLUBS = [
-    "xnrgy",              # Matches both XNRGY Almere and XNRGY Amsterdam
+    "xnrgy",              # XNRGY Almere & XNRGY Amsterdam
     "poort padel",        # Poort Padel (Almere Poort)
     "plaza padel laren",  # Plaza Padel Laren
 ]
@@ -32,12 +32,20 @@ START_HOUR = 0
 END_HOUR = 23
 
 SEEN_FILE = "seen_playtomic_matches.json"
-BASE_URL = "https://api.app.playtomic.io"
+
+CANDIDATE_BASE_URLS = [
+    "https://playtomic.com/api",
+    "https://app.playtomic.io/api",
+    "https://api.app.playtomic.io/api",
+    "https://api.app.playtomic.io",
+    "https://playtomic.io/api",
+]
+
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-    "Accept": "application/json",
-    "Origin": "https://app.playtomic.io",
-    "Referer": "https://app.playtomic.io/",
+    "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Origin": "https://playtomic.com",
+    "Referer": "https://playtomic.com/",
 }
 
 
@@ -69,22 +77,33 @@ def send_phone_notification(title: str, message: str, click_url: str) -> None:
         resp.read()
 
 
-def get_json(path: str, params: dict) -> list | dict:
+def get_json(base_url: str, path: str, params: dict) -> list | dict:
     clean_params = {k: v for k, v in params.items() if v is not None}
-    url = f"{BASE_URL}{path}?{urllib.parse.urlencode(clean_params, doseq=True)}"
+    url = f"{base_url}{path}?{urllib.parse.urlencode(clean_params, doseq=True)}"
     req = urllib.request.Request(url, headers=HEADERS)
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def find_clubs(lat: float, lon: float, radius_meters: int, sport_id: str) -> list:
-    return get_json("/v1/tenants", {
-        "coordinate": f"{lat},{lon}",
-        "radius": radius_meters,
-        "sport_id": sport_id,
+def find_clubs_with_fallback() -> tuple[str | None, list]:
+    params = {
+        "coordinate": f"{LAT},{LON}",
+        "radius": RADIUS_METERS,
+        "sport_id": SPORT_ID,
         "playtomic_status": "ACTIVE",
         "size": 100,
-    })
+    }
+    for base_url in CANDIDATE_BASE_URLS:
+        try:
+            data = get_json(base_url, "/v1/tenants", params)
+            if isinstance(data, list):
+                print(f"Connected successfully using: {base_url}")
+                return base_url, data
+        except urllib.error.HTTPError as e:
+            print(f"Tried {base_url}/v1/tenants -> HTTP {e.code} ({e.reason})")
+        except Exception as e:
+            print(f"Tried {base_url}/v1/tenants -> {e}")
+    return None, []
 
 
 def is_allowed_club(club_name: str) -> bool:
@@ -109,30 +128,38 @@ def count_open_spots(match: dict) -> tuple[int, int]:
 
 
 def check_and_notify() -> None:
-    clubs = find_clubs(LAT, LON, RADIUS_METERS, SPORT_ID)
+    base_url, clubs = find_clubs_with_fallback()
+    if not base_url:
+        print("Could not reach a working Playtomic clubs endpoint.")
+        return
+
     club_lookup = {
         c["tenant_id"]: c.get("tenant_name", "Unknown Club")
         for c in clubs
         if "tenant_id" in c and is_allowed_club(c.get("tenant_name", ""))
     }
     if not club_lookup:
-        print("No matching clubs found.")
+        print("Connected to Playtomic, but none of your selected clubs matched.")
         return
 
     print("Checking clubs:", ", ".join(club_lookup.values()))
 
     now = datetime.now(timezone.utc)
-    raw_matches = get_json("/v1/matches", {
-        "sport_id": SPORT_ID,
-        "tenant_ids": ",".join(club_lookup.keys()),
-        "visibility": "PUBLIC",
-        "has_players": "true",
-        "match_status": "PENDING",
-        "from_start_date": now.strftime("%Y-%m-%dT%H:%M:%S"),
-        "to_start_date": (now + timedelta(days=DAYS_AHEAD)).strftime("%Y-%m-%dT%H:%M:%S"),
-        "sort": "start_date,ASC",
-        "size": 100,
-    })
+    try:
+        raw_matches = get_json(base_url, "/v1/matches", {
+            "sport_id": SPORT_ID,
+            "tenant_ids": ",".join(club_lookup.keys()),
+            "visibility": "PUBLIC",
+            "has_players": "true",
+            "match_status": "PENDING",
+            "from_start_date": now.strftime("%Y-%m-%dT%H:%M:%S"),
+            "to_start_date": (now + timedelta(days=DAYS_AHEAD)).strftime("%Y-%m-%dT%H:%M:%S"),
+            "sort": "start_date,ASC",
+            "size": 100,
+        })
+    except urllib.error.HTTPError as e:
+        print(f"Matches endpoint returned HTTP {e.code} ({e.reason})")
+        return
 
     seen_ids = load_seen_ids()
     new_alerts = 0
