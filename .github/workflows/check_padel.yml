@@ -1,0 +1,33 @@
+name: Check Playtomic Matches
+
+on:
+  schedule:
+    - cron: "*/15 * * * *" # Checks roughly every 15 minutes
+  workflow_dispatch:       # Lets you test it manually with one click
+
+permissions:
+  contents: write          # Lets the script remember already-sent matches
+
+jobs:
+  check-matches:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Run Playtomic checker
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python padel.py
+
+      - name: Save seen matches
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add seen_playtomic_matches.json
+          git diff --staged --quiet || (git commit -m "Update seen matches" && git push)
